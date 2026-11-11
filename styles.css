@@ -1,0 +1,104 @@
+:root {
+  --bg: #f3f4f6; --card: #fff; --ink: #16202c; --muted: #647084; --line: #dde1e7;
+  --brand: #1f3a5f; --brand-ink: #fff; --warn-bg: #fff4d6; --warn-ink: #6b4a00;
+  --err-bg: #fde3e1; --err-ink: #8a1c13; --ok: #1d7a46;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11161d; --card: #1b222c; --ink: #e8ecf1; --muted: #9aa6b6; --line: #303a48;
+    --brand: #8fb8ea; --brand-ink: #0d1520; --warn-bg: #40340f; --warn-ink: #ffe29a;
+    --err-bg: #47201c; --err-ink: #ffc9c3; --ok: #6fd39a;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+#app { max-width: 720px; margin: 0 auto; padding: 16px 16px calc(84px + env(safe-area-inset-bottom)); }
+h1 { font-size: 1.4rem; margin: 8px 0 14px; }
+h2 { font-size: 1rem; margin: 0 0 10px; }
+p { margin: 0 0 10px; }
+.muted { color: var(--muted); font-size: .88rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.row > .grow { flex: 1 1 140px; min-width: 0; }
+.between { justify-content: space-between; }
+
+label { display: block; font-size: .82rem; color: var(--muted); margin-bottom: 10px; }
+input, select, textarea {
+  display: block; width: 100%; margin-top: 3px; padding: 10px; font: inherit; color: var(--ink);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; min-height: 44px;
+}
+textarea { min-height: 84px; resize: vertical; }
+input[type=checkbox] { display: inline-block; width: 20px; height: 20px; min-height: 0; margin: 0 8px 0 0; vertical-align: middle; }
+label.check { font-size: .95rem; color: var(--ink); }
+
+button, .btn {
+  font: inherit; font-weight: 600; min-height: 44px; padding: 10px 16px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink); text-decoration: none; display: inline-block;
+}
+button.primary, .btn.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+button.danger { color: var(--err-ink); }
+button.small { min-height: 36px; padding: 6px 10px; font-size: .85rem; }
+
+.note { border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: .9rem; }
+.note.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.note.err { background: var(--err-bg); color: var(--err-ink); }
+.note ul { margin: 4px 0 0; padding-left: 18px; }
+
+a.listitem { display: block; color: inherit; text-decoration: none; }
+.badge { font-size: .72rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: var(--warn-bg); color: var(--warn-ink); }
+.badge.final { background: transparent; border: 1px solid var(--ok); color: var(--ok); }
+.amount { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+
+.item { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+.totals { font-variant-numeric: tabular-nums; }
+.totals div { display: flex; justify-content: space-between; padding: 3px 0; }
+.totals .gross { font-weight: 700; font-size: 1.1rem; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+
+#tabs {
+  position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: var(--card);
+  border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom);
+}
+#tabs a { flex: 1; text-align: center; padding: 16px 4px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: .9rem; }
+#tabs a.active { color: var(--brand); }
+
+/* ---------- The invoice document (always light: it is paper) ---------- */
+.sheetwrap { overflow-x: auto; margin: 0 -16px; padding: 0 16px 12px; }
+.sheet {
+  background: #fff; color: #111; width: 210mm; min-height: 297mm; padding: 20mm 18mm; margin: 0 auto 12px;
+  font: 10.5pt/1.45 Helvetica, Arial, sans-serif; box-shadow: 0 1px 6px rgba(0,0,0,.25); position: relative;
+}
+.sheet .senderline { font-size: 7.5pt; color: #555; border-bottom: 1px solid #999; display: inline-block; margin: 25mm 0 2mm; }
+.sheet .from { position: absolute; top: 20mm; right: 18mm; text-align: right; font-size: 9.5pt; white-space: pre-line; }
+.sheet .from strong { font-size: 12pt; }
+.sheet .to { white-space: pre-line; min-height: 32mm; }
+.sheet .meta { margin: 6mm 0 0 auto; width: 78mm; font-size: 9.5pt; }
+.sheet .meta div { display: flex; justify-content: space-between; gap: 4mm; }
+.sheet h1 { font-size: 16pt; margin: 8mm 0 4mm; }
+.sheet table { width: 100%; border-collapse: collapse; margin: 4mm 0; }
+.sheet th { text-align: left; font-size: 8.5pt; text-transform: uppercase; letter-spacing: .04em; color: #555; border-bottom: 1.5px solid #111; padding: 2mm 1.5mm; }
+.sheet td { padding: 2mm 1.5mm; border-bottom: 1px solid #ddd; vertical-align: top; }
+.sheet .r { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sheet .sum { margin-left: auto; width: 82mm; }
+.sheet .sum div { display: flex; justify-content: space-between; padding: 1mm 1.5mm; font-variant-numeric: tabular-nums; }
+.sheet .sum .gross { font-weight: 700; border-top: 1.5px solid #111; border-bottom: 3px double #111; font-size: 11.5pt; }
+.sheet .text { margin-top: 7mm; white-space: pre-line; }
+.sheet .footer { margin-top: 12mm; padding-top: 3mm; border-top: 1px solid #999; font-size: 8.5pt; color: #444; display: flex; gap: 8mm; justify-content: space-between; }
+.sheet .footer div { white-space: pre-line; }
+.sheet .draft { position: absolute; top: 110mm; left: 0; right: 0; text-align: center; font-size: 80pt; font-weight: 800; color: rgba(200,0,0,.12); transform: rotate(-25deg); pointer-events: none; }
+.sheet .missing { color: #b00020; font-weight: 700; }
+.sheet.timesheet td, .sheet.timesheet th { font-size: 8.5pt; padding: 1.2mm 1.5mm; }
+
+@page { size: A4; margin: 0; }
+@media print {
+  body { background: #fff; }
+  .noprint { display: none !important; }
+  #app { max-width: none; padding: 0; }
+  .sheetwrap { overflow: visible; margin: 0; padding: 0; }
+  .sheet { box-shadow: none; margin: 0; min-height: 0; width: auto; break-after: page; }
+  .sheet:last-child { break-after: auto; }
+  .sheet tr { break-inside: avoid; }
+}

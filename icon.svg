@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#1f3a5f"/>
+  <rect x="136" y="96" width="240" height="320" rx="18" fill="#fff"/>
+  <rect x="172" y="150" width="120" height="20" rx="10" fill="#1f3a5f"/>
+  <rect x="172" y="206" width="168" height="14" rx="7" fill="#9fb3cc"/>
+  <rect x="172" y="244" width="168" height="14" rx="7" fill="#9fb3cc"/>
+  <rect x="172" y="282" width="168" height="14" rx="7" fill="#9fb3cc"/>
+  <text x="340" y="378" text-anchor="end" font-family="Helvetica,Arial,sans-serif" font-weight="700" font-size="64" fill="#1f3a5f">€</text>
+</svg>

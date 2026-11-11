@@ -1,0 +1,510 @@
+import {
+  parseMoco, groupEntries, totals, formatMoney, formatQty, formatDate, addDays,
+  invoiceNumber, checkInvoice, parseNumber, GROUPINGS, FIELDS,
+} from './lib.js';
+
+// ---------- State (everything lives in this browser's localStorage) ----------
+
+const KEY = 'germany-invoicing.v1';
+const today = () => new Date().toISOString().slice(0, 10);
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+const defaults = () => ({
+  settings: {
+    name: '', address: '', email: '', phone: '',
+    taxNumber: '', vatId: '', iban: '', bic: '', bank: '',
+    taxMode: 'standard', // 'standard' = charge VAT, 'klein' = Kleinunternehmer § 19 UStG
+    vatRate: 19, paymentDays: 14, defaultRate: 0,
+    numberPrefix: 'RE-', nextNumber: 1,
+  },
+  clients: [{ id: 'sonnenstudio', name: 'SonnenStudio', address: '', vatId: '', rate: 0 }],
+  invoices: [],
+});
+
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    if (saved && saved.settings) return { ...defaults(), ...saved, settings: { ...defaults().settings, ...saved.settings } };
+  } catch { /* corrupt or unavailable storage: start fresh */ }
+  return defaults();
+}
+let state = load();
+let saveFailed = false;
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); saveFailed = false; } catch { saveFailed = true; }
+}
+
+// Temporary UI state for the Moco import box (not persisted).
+let importUi = { text: '', result: null, mapping: null };
+
+// ---------- Helpers ----------
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const app = document.getElementById('app');
+const route = () => (location.hash.replace(/^#\/?/, '') || 'invoices').split('/');
+const go = (path) => { location.hash = `#/${path}`; };
+const findInvoice = (id) => state.invoices.find((i) => i.id === id);
+const findClient = (id) => state.clients.find((c) => c.id === id);
+
+// A finalized invoice carries frozen copies of sender and client, so later
+// edits to Settings/Clients never silently change an invoice already sent.
+const senderOf = (inv) => inv.sender || state.settings;
+const clientOf = (inv) => inv.client || findClient(inv.clientId);
+const totalsOf = (inv) => { const s = senderOf(inv); return totals(inv.items, s.taxMode, s.vatRate); };
+
+function field(label, bind, value, opts = {}) {
+  const { type = 'text', attrs = '', num = false } = opts;
+  const common = `data-bind="${bind}" ${num ? 'data-num inputmode="decimal"' : ''} ${attrs}`;
+  const input = type === 'textarea'
+    ? `<textarea ${common}>${esc(value)}</textarea>`
+    : `<input type="${type}" value="${esc(num ? String(value ?? '').replace('.', ',') : value)}" ${common}>`;
+  return `<label>${esc(label)}${input}</label>`;
+}
+
+// ---------- Views ----------
+
+function viewInvoices() {
+  const list = [...state.invoices].sort((a, b) => (b.date + (b.number || '~')).localeCompare(a.date + (a.number || '~')));
+  return `
+    <div class="row between"><h1>Invoices</h1><button class="primary" data-action="new-invoice">+ New</button></div>
+    ${setupHints()}
+    ${list.length ? '' : '<div class="card muted">No invoices yet. Tap “+ New”, paste your Moco export, and you are most of the way there.</div>'}
+    ${list.map((inv) => {
+      const c = clientOf(inv);
+      return `<a class="card listitem" href="#/invoice/${inv.id}">
+        <div class="row between">
+          <strong>${esc(inv.number || 'Draft')}</strong>
+          <span class="badge ${inv.status === 'final' ? 'final' : ''}">${inv.status === 'final' ? 'FINAL' : 'DRAFT'}</span>
+        </div>
+        <div class="row between">
+          <span class="muted">${esc(c?.name || 'No client')} · ${formatDate(inv.date)}</span>
+          <span class="amount">${formatMoney(totalsOf(inv).gross)}</span>
+        </div>
+      </a>`;
+    }).join('')}`;
+}
+
+function setupHints() {
+  const s = state.settings;
+  const hints = [];
+  if (saveFailed) hints.push('<strong>Saving failed.</strong> This browser is blocking storage (private mode?). Your changes will be lost.');
+  if (!s.name || !s.address) hints.push('Add your name and address in Settings.');
+  if (!s.taxNumber && !s.vatId) hints.push('No Steuernummer yet: you can prepare drafts, but invoices are not formally valid until it is added.');
+  return hints.length ? `<div class="note warn noprint"><ul>${hints.map((h) => `<li>${h}</li>`).join('')}</ul></div>` : '';
+}
+
+function viewInvoice(inv) {
+  if (!inv) return '<p>Invoice not found.</p><a class="btn" href="#/invoices">Back</a>';
+  if (inv.status === 'final') return viewPreview(inv);
+  const t = totalsOf(inv);
+  const s = state.settings;
+  const check = checkInvoice(inv, s, clientOf(inv));
+  const r = importUi.result;
+  return `
+    <div class="row between"><h1>Draft invoice</h1><a class="btn small" href="#/invoices">Back</a></div>
+
+    <div class="card">
+      <label>Client<select data-bind="inv.clientId">
+        <option value="">– choose –</option>
+        ${state.clients.map((c) => `<option value="${c.id}" ${c.id === inv.clientId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+      </select></label>
+      <div class="row">
+        <div class="grow">${field('Invoice date', 'inv.date', inv.date, { type: 'date' })}</div>
+        <div class="grow">${field('Hourly rate (€ net)', 'inv.rate', inv.rate, { num: true })}</div>
+      </div>
+      <div class="row">
+        <div class="grow">${field('Service period from', 'inv.periodFrom', inv.periodFrom, { type: 'date' })}</div>
+        <div class="grow">${field('to', 'inv.periodTo', inv.periodTo, { type: 'date' })}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Import hours from Moco</h2>
+      <p class="muted">In Moco, export your time entries as CSV, then choose the file here or paste its contents. Excel (.xlsx) files are not supported: pick CSV.</p>
+      <input type="file" accept=".csv,.txt,text/csv,text/plain" data-action-change="import-file">
+      <label style="margin-top:10px">…or paste here<textarea data-import-text placeholder="Datum;Projekt;Leistung;Beschreibung;Stunden">${esc(importUi.text)}</textarea></label>
+      <button data-action="import-parse">Read entries</button>
+      ${r ? importResult(r, inv) : ''}
+    </div>
+
+    <div class="card">
+      <div class="row between"><h2>Line items</h2>
+        ${inv.entries.length ? `<span class="muted">${inv.entries.length} Moco entries attached</span>` : ''}</div>
+      ${inv.entries.length ? `
+        <label>Grouping<select data-bind="inv.grouping" data-regroup>
+          ${Object.entries(GROUPINGS).map(([k, v]) => `<option value="${k}" ${k === inv.grouping ? 'selected' : ''}>${v}</option>`).join('')}
+        </select></label>
+        <p class="muted">Changing grouping or hourly rate rebuilds the lines below from the Moco entries and overwrites manual edits.</p>` : ''}
+      ${inv.items.map((it, i) => `
+        <div class="item">
+          ${field('Description', `inv.items.${i}.desc`, it.desc)}
+          <div class="row">
+            <div class="grow">${field('Qty (h)', `inv.items.${i}.qty`, it.qty, { num: true })}</div>
+            <div class="grow">${field('Price €', `inv.items.${i}.price`, it.price, { num: true })}</div>
+            <div class="amount">${formatMoney(t.lines[i])}</div>
+            <button class="small danger" data-action="del-item" data-i="${i}" aria-label="Remove line">✕</button>
+          </div>
+        </div>`).join('')}
+      <div class="item"><button class="small" data-action="add-item">+ Add line</button></div>
+    </div>
+
+    <div class="card totals">
+      <div><span>Net</span><span>${formatMoney(t.net)}</span></div>
+      ${s.taxMode === 'standard'
+        ? `<div><span>VAT ${formatQty(s.vatRate)} %</span><span>${formatMoney(t.vat)}</span></div>`
+        : '<div><span class="muted">No VAT (Kleinunternehmer § 19 UStG)</span><span></span></div>'}
+      <div class="gross"><span>Total</span><span>${formatMoney(t.gross)}</span></div>
+    </div>
+
+    <div class="card">
+      ${field('Extra note on the invoice (optional)', 'inv.notes', inv.notes, { type: 'textarea' })}
+      <label class="check"><input type="checkbox" data-bind="inv.includeTimesheet" ${inv.includeTimesheet ? 'checked' : ''}>Attach timesheet (Leistungsnachweis) as page 2</label>
+    </div>
+
+    ${check.errors.length ? `<div class="note err"><strong>Cannot finalize yet:</strong><ul>${check.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+    ${check.warnings.length ? `<div class="note warn"><ul>${check.warnings.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+
+    <div class="row">
+      <a class="btn" href="#/preview/${inv.id}">Preview</a>
+      <button class="primary" data-action="finalize" ${check.errors.length ? 'disabled' : ''}>Finalize &amp; number</button>
+      <button class="danger" data-action="delete-invoice">Delete draft</button>
+    </div>
+    <p class="muted" style="margin-top:10px">Finalizing assigns the next invoice number (${esc(invoiceNumber(s.numberPrefix, inv.date || today(), s.nextNumber))}) and locks the invoice.</p>`;
+}
+
+function importResult(r, inv) {
+  if (r.error && !r.headers.length) return `<div class="note err" style="margin-top:10px">${esc(r.error)}</div>`;
+  const billable = r.entries.filter((e) => e.billable);
+  const hours = (list) => formatQty(list.reduce((a, e) => a + e.hours, 0));
+  const noDate = r.entries.filter((e) => !e.date).length;
+  return `
+    <div style="margin-top:12px">
+      ${r.error ? `<div class="note err">${esc(r.error)}</div>` : `
+        <div class="note warn">
+          Found <strong>${r.entries.length}</strong> entries, <strong>${hours(r.entries)} h</strong> total
+          (${billable.length} billable, ${hours(billable)} h).
+          <strong>Compare this total with what Moco shows before you continue.</strong>
+          ${r.skipped.length ? `<br>Skipped ${r.skipped.length} row(s): ${esc(r.skipped.slice(0, 3).map((x) => `line ${x.line} (${x.reason})`).join('; '))}` : ''}
+          ${noDate ? `<br>${noDate} entries have no readable date.` : ''}
+        </div>`}
+      <details ${r.error ? 'open' : ''}><summary class="muted">Column mapping (fix if the guess is wrong)</summary>
+        ${FIELDS.map((f) => `<label>${f}<select data-map="${f}">
+          <option value="">– none –</option>
+          ${r.headers.map((h, i) => `<option value="${i}" ${r.mapping[f] === i ? 'selected' : ''}>${esc(h)}</option>`).join('')}
+        </select></label>`).join('')}
+      </details>
+      ${r.entries.length ? `
+        <label class="check"><input type="checkbox" data-import-billable checked>Only billable entries</label>
+        <div class="row"><button class="primary" data-action="import-apply">${inv.entries.length ? 'Replace hours on this invoice' : 'Use these hours'}</button></div>` : ''}
+    </div>`;
+}
+
+function viewPreview(inv) {
+  if (!inv) return '<p>Invoice not found.</p>';
+  const final = inv.status === 'final';
+  return `
+    <div class="noprint">
+      <div class="row between"><h1>${esc(inv.number || 'Preview')}</h1><a class="btn small" href="#/${final ? 'invoices' : `invoice/${inv.id}`}">Back</a></div>
+      <div class="row" style="margin-bottom:12px">
+        <button class="primary" data-action="print">Print / Save as PDF</button>
+        ${final ? '<button data-action="duplicate">Duplicate as new draft</button>' : ''}
+      </div>
+      ${final ? '<p class="muted">This invoice is final and locked. If it is wrong, do not edit it: issue a correction (Storno) and a new invoice.</p>'
+        : '<div class="note warn">This is a draft without an invoice number. Do not send it.</div>'}
+    </div>
+    <div class="sheetwrap">${sheetInvoice(inv)}${inv.includeTimesheet && inv.entries.length ? sheetTimesheet(inv) : ''}</div>`;
+}
+
+// The invoice itself is in German: that is what a German client's bookkeeping expects.
+function sheetInvoice(inv) {
+  const s = senderOf(inv);
+  const c = clientOf(inv) || {};
+  const t = totalsOf(inv);
+  const due = inv.date ? addDays(inv.date, Number(s.paymentDays) || 0) : '';
+  const taxId = [s.taxNumber && `Steuernummer: ${s.taxNumber}`, s.vatId && `USt-IdNr.: ${s.vatId}`].filter(Boolean).join('\n');
+  const firstLine = (s.address || '').split('\n').map((l) => l.trim()).filter(Boolean).join(', ');
+  return `<section class="sheet">
+    ${inv.status === 'final' ? '' : '<div class="draft">ENTWURF</div>'}
+    <div class="from"><strong>${esc(s.name)}</strong>
+${esc(s.address)}
+${esc([s.email, s.phone].filter(Boolean).join('\n'))}</div>
+    <div class="senderline">${esc([s.name, firstLine].filter(Boolean).join(' · '))}</div>
+    <div class="to">${esc(c.name || '')}
+${esc(c.address || '')}${c.vatId ? `\nUSt-IdNr.: ${esc(c.vatId)}` : ''}</div>
+    <div class="meta">
+      <div><span>Rechnungsnummer</span><strong>${esc(inv.number || '–')}</strong></div>
+      <div><span>Rechnungsdatum</span><span>${formatDate(inv.date)}</span></div>
+      <div><span>Leistungszeitraum</span><span>${formatDate(inv.periodFrom)} – ${formatDate(inv.periodTo)}</span></div>
+    </div>
+    <h1>Rechnung</h1>
+    <table>
+      <thead><tr><th>Pos.</th><th>Beschreibung</th><th class="r">Menge</th><th class="r">Einzelpreis</th><th class="r">Betrag</th></tr></thead>
+      <tbody>${inv.items.map((it, i) => `<tr>
+        <td>${i + 1}</td><td>${esc(it.desc)}</td>
+        <td class="r">${formatQty(it.qty)} ${it.unit === 'h' ? 'Std.' : esc(it.unit || '')}</td>
+        <td class="r">${formatMoney(Math.round((Number(it.price) || 0) * 100))}</td>
+        <td class="r">${formatMoney(t.lines[i])}</td></tr>`).join('')}</tbody>
+    </table>
+    <div class="sum">
+      ${s.taxMode === 'standard' ? `
+        <div><span>Nettobetrag</span><span>${formatMoney(t.net)}</span></div>
+        <div><span>zzgl. ${formatQty(s.vatRate)} % USt.</span><span>${formatMoney(t.vat)}</span></div>` : ''}
+      <div class="gross"><span>Gesamtbetrag</span><span>${formatMoney(t.gross)}</span></div>
+    </div>
+    <div class="text">${s.taxMode === 'klein' ? 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.\n' : ''}Bitte überweisen Sie den Gesamtbetrag${due ? ` bis zum ${formatDate(due)}` : ''} unter Angabe der Rechnungsnummer auf das unten genannte Konto.${inv.notes ? `\n\n${esc(inv.notes)}` : ''}
+
+Vielen Dank für die Zusammenarbeit!</div>
+    <div class="footer">
+      <div>${esc(s.name)}
+${esc(s.address)}</div>
+      <div>${taxId ? esc(taxId) : '<span class="missing">Steuernummer fehlt</span>'}</div>
+      <div>${esc([s.bank, s.iban && `IBAN: ${s.iban}`, s.bic && `BIC: ${s.bic}`].filter(Boolean).join('\n'))}</div>
+    </div>
+  </section>`;
+}
+
+function sheetTimesheet(inv) {
+  const total = inv.entries.reduce((a, e) => a + e.hours, 0);
+  return `<section class="sheet timesheet">
+    <h1>Leistungsnachweis</h1>
+    <p>zu Rechnung ${esc(inv.number || '–')} · ${formatDate(inv.periodFrom)} – ${formatDate(inv.periodTo)}</p>
+    <table>
+      <thead><tr><th>Datum</th><th>Projekt / Leistung</th><th>Beschreibung</th><th class="r">Std.</th></tr></thead>
+      <tbody>${inv.entries.map((e) => `<tr>
+        <td class="r">${formatDate(e.date)}</td><td>${esc([e.project, e.task].filter(Boolean).join(' – '))}</td>
+        <td>${esc(e.desc)}</td><td class="r">${formatQty(e.hours)}</td></tr>`).join('')}
+        <tr><td></td><td></td><td class="r"><strong>Summe</strong></td><td class="r"><strong>${formatQty(total)}</strong></td></tr>
+      </tbody>
+    </table>
+  </section>`;
+}
+
+function viewClients() {
+  return `
+    <div class="row between"><h1>Clients</h1><button class="primary" data-action="new-client">+ New</button></div>
+    ${state.clients.map((c) => `<a class="card listitem" href="#/client/${c.id}">
+      <strong>${esc(c.name || 'Unnamed')}</strong>
+      <div class="muted">${c.address ? esc(c.address.split('\n').join(', ')) : 'Address missing: required on every invoice'}</div>
+    </a>`).join('')}`;
+}
+
+function viewClient(c) {
+  if (!c) return '<p>Client not found.</p>';
+  return `
+    <div class="row between"><h1>Client</h1><a class="btn small" href="#/clients">Done</a></div>
+    <div class="card">
+      ${field('Full legal name (e.g. “Example Studio GmbH”, exactly as on their letterhead)', 'client.name', c.name)}
+      ${field('Postal address (street, postcode + city)', 'client.address', c.address, { type: 'textarea' })}
+      ${field('Their USt-IdNr. (optional)', 'client.vatId', c.vatId)}
+      ${field('Your hourly rate for this client (€ net)', 'client.rate', c.rate, { num: true })}
+    </div>
+    <button class="danger" data-action="delete-client">Delete client</button>`;
+}
+
+function viewSettings() {
+  const s = state.settings;
+  return `
+    <h1>Settings</h1>
+    <div class="card"><h2>You</h2>
+      ${field('Your full name (as registered with the Finanzamt)', 'settings.name', s.name)}
+      ${field('Address', 'settings.address', s.address, { type: 'textarea' })}
+      ${field('Email', 'settings.email', s.email, { type: 'email' })}
+      ${field('Phone (optional)', 'settings.phone', s.phone, { type: 'tel' })}
+    </div>
+    <div class="card"><h2>Tax</h2>
+      ${field('Steuernummer', 'settings.taxNumber', s.taxNumber)}
+      ${field('USt-IdNr. (optional, starts with DE)', 'settings.vatId', s.vatId)}
+      <label>VAT treatment<select data-bind="settings.taxMode">
+        <option value="standard" ${s.taxMode === 'standard' ? 'selected' : ''}>Charge VAT (Regelbesteuerung)</option>
+        <option value="klein" ${s.taxMode === 'klein' ? 'selected' : ''}>Kleinunternehmer § 19 UStG (no VAT)</option>
+      </select></label>
+      ${s.taxMode === 'standard' ? field('VAT rate %', 'settings.vatRate', s.vatRate, { num: true }) : ''}
+      <p class="muted">This must match what you chose on the Finanzamt registration form (Fragebogen zur steuerlichen Erfassung). If you are unsure, ask a Steuerberater: this app cannot decide it for you.</p>
+    </div>
+    <div class="card"><h2>Payment</h2>
+      ${field('IBAN', 'settings.iban', s.iban)}
+      ${field('BIC (optional)', 'settings.bic', s.bic)}
+      ${field('Bank name (optional)', 'settings.bank', s.bank)}
+      ${field('Payment term (days)', 'settings.paymentDays', s.paymentDays, { num: true })}
+      ${field('Default hourly rate (€ net)', 'settings.defaultRate', s.defaultRate, { num: true })}
+    </div>
+    <div class="card"><h2>Invoice numbers</h2>
+      <div class="row">
+        <div class="grow">${field('Prefix', 'settings.numberPrefix', s.numberPrefix)}</div>
+        <div class="grow">${field('Next counter', 'settings.nextNumber', s.nextNumber, { num: true })}</div>
+      </div>
+      <p class="muted">Next invoice: ${esc(invoiceNumber(s.numberPrefix, today(), s.nextNumber))}. Numbers must never repeat. Only change the counter if you know why.</p>
+    </div>
+    <div class="card"><h2>Backup</h2>
+      <p class="muted">All data lives only in this browser on this device. Clearing browser data or losing the phone deletes it. Export a backup regularly, and always keep the PDFs you send.</p>
+      <div class="row">
+        <button data-action="export">Export backup</button>
+        <label class="btn" style="margin:0;color:var(--ink);font-size:1rem">Import backup<input type="file" accept="application/json,.json" data-action-change="import-backup" hidden></label>
+      </div>
+    </div>`;
+}
+
+// ---------- Rendering & events ----------
+
+function render() {
+  const [name, id] = route();
+  const views = {
+    invoices: viewInvoices,
+    invoice: () => viewInvoice(findInvoice(id)),
+    preview: () => viewPreview(findInvoice(id)),
+    clients: viewClients,
+    client: () => viewClient(findClient(id)),
+    settings: viewSettings,
+  };
+  app.innerHTML = (views[name] || viewInvoices)();
+  const tab = { invoice: 'invoices', preview: 'invoices', client: 'clients' }[name] || name;
+  document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
+}
+
+function current() {
+  const [name, id] = route();
+  return { inv: name === 'invoice' || name === 'preview' ? findInvoice(id) : null, client: name === 'client' ? findClient(id) : null };
+}
+
+function rebuildItems(inv) {
+  if (inv.entries.length) inv.items = groupEntries(inv.entries, inv.grouping, Number(inv.rate) || 0);
+}
+
+function setPath(path, value) {
+  const { inv, client } = current();
+  const roots = { settings: state.settings, inv, client };
+  const parts = path.split('.');
+  let obj = roots[parts[0]];
+  if (!obj || (parts[0] === 'inv' && inv.status === 'final')) return;
+  for (const p of parts.slice(1, -1)) obj = obj[p];
+  obj[parts.at(-1)] = value;
+  if (path === 'inv.clientId') {
+    const c = findClient(value);
+    if (c && Number(c.rate)) { inv.rate = Number(c.rate); rebuildItems(inv); }
+  }
+  if (path === 'inv.rate' || path === 'inv.grouping') rebuildItems(inv);
+}
+
+app.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (el.dataset.bind) {
+    let v = el.type === 'checkbox' ? el.checked : el.value;
+    if ('num' in el.dataset) { v = parseNumber(v); if (!Number.isFinite(v)) v = 0; }
+    setPath(el.dataset.bind, v);
+    save(); render();
+  } else if ('importText' in el.dataset) {
+    importUi.text = el.value;
+  } else if (el.dataset.map) {
+    const mapping = {};
+    app.querySelectorAll('[data-map]').forEach((s) => { if (s.value !== '') mapping[s.dataset.map] = Number(s.value); });
+    importUi.result = parseMoco(importUi.text, mapping);
+    render();
+  } else if (el.dataset.actionChange === 'import-file' && el.files[0]) {
+    importUi.text = await readText(el.files[0]);
+    importUi.result = parseMoco(importUi.text);
+    render();
+  } else if (el.dataset.actionChange === 'import-backup' && el.files[0]) {
+    try {
+      const data = JSON.parse(await el.files[0].text());
+      if (!data.settings || !Array.isArray(data.invoices) || !Array.isArray(data.clients)) throw new Error('bad shape');
+      if (confirm(`Replace ALL current data with this backup (${data.invoices.length} invoices)?`)) { state = data; save(); render(); }
+    } catch { alert('That file is not a valid backup.'); }
+  }
+});
+
+// Moco/Excel CSV exports are sometimes Windows-1252 rather than UTF-8; detect broken umlauts and retry.
+async function readText(file) {
+  const buf = await file.arrayBuffer();
+  const utf8 = new TextDecoder('utf-8').decode(buf);
+  return utf8.includes('�') ? new TextDecoder('windows-1252').decode(buf) : utf8;
+}
+
+const actions = {
+  'new-invoice'() {
+    const client = state.clients[0];
+    const inv = {
+      id: uid(), status: 'draft', number: '', clientId: client?.id || '', date: today(),
+      periodFrom: '', periodTo: '', rate: Number(client?.rate) || Number(state.settings.defaultRate) || 0,
+      grouping: 'task', items: [], entries: [], includeTimesheet: true, notes: '',
+    };
+    state.invoices.push(inv);
+    importUi = { text: '', result: null };
+    save(); go(`invoice/${inv.id}`);
+  },
+  'import-parse'() {
+    importUi.text = app.querySelector('[data-import-text]').value;
+    importUi.result = parseMoco(importUi.text);
+    render();
+  },
+  'import-apply'({ inv }) {
+    const onlyBillable = app.querySelector('[data-import-billable]').checked;
+    inv.entries = importUi.result.entries.filter((e) => !onlyBillable || e.billable);
+    const dates = inv.entries.map((e) => e.date).filter(Boolean).sort();
+    if (dates.length) { inv.periodFrom = dates[0]; inv.periodTo = dates.at(-1); }
+    rebuildItems(inv);
+    importUi = { text: '', result: null };
+    save(); render();
+  },
+  'add-item'({ inv }) { inv.items.push({ desc: '', qty: 1, unit: 'h', price: Number(inv.rate) || 0 }); save(); render(); },
+  'del-item'({ inv }, el) { inv.items.splice(Number(el.dataset.i), 1); save(); render(); },
+  finalize({ inv }) {
+    const s = state.settings;
+    const check = checkInvoice(inv, s, clientOf(inv));
+    if (check.errors.length) return;
+    const number = invoiceNumber(s.numberPrefix, inv.date, s.nextNumber);
+    if (state.invoices.some((i) => i.number === number)) { alert(`Invoice number ${number} already exists. Fix the counter in Settings.`); return; }
+    const warn = check.warnings.length ? `\n\nWARNING:\n- ${check.warnings.join('\n- ')}` : '';
+    if (!confirm(`Finalize as ${number}? It can no longer be edited afterwards.${warn}`)) return;
+    inv.number = number;
+    inv.status = 'final';
+    inv.sender = structuredClone(s);
+    inv.client = structuredClone(findClient(inv.clientId));
+    s.nextNumber = Number(s.nextNumber) + 1;
+    save(); render();
+  },
+  'delete-invoice'({ inv }) {
+    if (!confirm('Delete this draft?')) return;
+    state.invoices = state.invoices.filter((i) => i !== inv);
+    save(); go('invoices');
+  },
+  duplicate({ inv }) {
+    const copy = { ...structuredClone(inv), id: uid(), status: 'draft', number: '', date: today() };
+    delete copy.sender; delete copy.client;
+    state.invoices.push(copy);
+    save(); go(`invoice/${copy.id}`);
+  },
+  print({ inv }) {
+    const old = document.title;
+    document.title = inv.number ? `Rechnung ${inv.number}` : 'Rechnung Entwurf'; // becomes the PDF file name
+    window.print();
+    document.title = old;
+  },
+  'new-client'() {
+    const c = { id: uid(), name: '', address: '', vatId: '', rate: 0 };
+    state.clients.push(c); save(); go(`client/${c.id}`);
+  },
+  'delete-client'({ client }) {
+    if (state.invoices.some((i) => i.status === 'draft' && i.clientId === client.id)) { alert('This client is used by a draft invoice.'); return; }
+    if (!confirm(`Delete ${client.name || 'this client'}?`)) return;
+    state.clients = state.clients.filter((c) => c !== client);
+    save(); go('clients');
+  },
+  export() {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `invoicing-backup-${today()}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  },
+};
+
+app.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (el && actions[el.dataset.action]) actions[el.dataset.action](current(), el);
+});
+
+window.addEventListener('hashchange', () => { importUi = { text: '', result: null }; render(); window.scrollTo(0, 0); });
+render();
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
