@@ -4,6 +4,7 @@ A small personal invoicing app for freelance work in Germany. It runs entirely i
 browser (phone or desktop), works offline, and can be added to the home screen.
 
 - Import time entries from a **Moco "Stundenauszug" export** (Excel .xlsx or CSV), filtered by date and grouped into invoice lines
+- Pick which projects to invoice, or split one export into a separate invoice per project
 - Warns when imported hours are already on another invoice
 - German invoice layout with the fields § 14 UStG requires, plus an optional timesheet page (Leistungsnachweis)
 - VAT (19 %) or Kleinunternehmer (§ 19 UStG) mode

@@ -33,6 +33,7 @@ input, select, textarea {
 }
 textarea { min-height: 84px; resize: vertical; }
 input[type=checkbox] { display: inline-block; width: 20px; height: 20px; min-height: 0; margin: 0 8px 0 0; vertical-align: middle; }
+label.projectpick { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin-bottom: 6px; }
 label.check { font-size: .95rem; color: var(--ink); }
 
 button, .btn {
@@ -81,6 +82,7 @@ details.card summary { cursor: pointer; }
 .sheet .meta { margin: 6mm 0 0 auto; width: 78mm; font-size: 9.5pt; }
 .sheet .meta div { display: flex; justify-content: space-between; gap: 4mm; }
 .sheet h1 { font-size: 16pt; margin: 8mm 0 4mm; }
+.sheet .subject { font-weight: 700; margin: -2mm 0 4mm; }
 .sheet table { width: 100%; border-collapse: collapse; margin: 4mm 0; }
 .sheet th { text-align: left; font-size: 8.5pt; text-transform: uppercase; letter-spacing: .04em; color: #555; border-bottom: 1.5px solid #111; padding: 2mm 1.5mm; }
 .sheet td { padding: 2mm 1.5mm; border-bottom: 1px solid #ddd; vertical-align: top; }

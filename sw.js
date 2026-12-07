@@ -1,5 +1,5 @@
 // Offline support: try the network first (so updates arrive), fall back to the cached copy.
-const CACHE = 'rechnung-v4';
+const CACHE = 'rechnung-v5';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'lib.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {

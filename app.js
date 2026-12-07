@@ -77,7 +77,7 @@ function viewInvoices() {
           ${badge(inv)}
         </div>
         <div class="row between">
-          <span class="muted">${esc(c?.name || 'No client')} · ${formatDate(inv.date)}</span>
+          <span class="muted">${esc(inv.subject || c?.name || 'No client')} · ${formatDate(inv.date)}</span>
           <span class="amount ${inv.status === 'void' ? 'struck' : ''}">${formatMoney(totalsOf(inv).gross)}</span>
         </div>
       </a>`;
@@ -118,6 +118,7 @@ function viewInvoice(inv) {
         <div class="grow">${field('Invoice date', 'inv.date', inv.date, { type: 'date' })}</div>
         <div class="grow">${field('Hourly rate (€ net)', 'inv.rate', inv.rate, { num: true })}</div>
       </div>
+      ${field('Subject line on the invoice (optional, e.g. the project)', 'inv.subject', inv.subject || '')}
       <div class="row">
         <div class="grow">${field('Service period from', 'inv.periodFrom', inv.periodFrom, { type: 'date' })}</div>
         <div class="grow">${field('to', 'inv.periodTo', inv.periodTo, { type: 'date' })}</div>
@@ -188,7 +189,7 @@ function importResult(r, inv) {
   const dates = r.entries.map((e) => e.date).filter(Boolean).sort();
   const dupes = r.entries.filter((e) => e.id && invoicedIds(inv).has(e.id));
   const byProject = new Map();
-  for (const e of r.entries) byProject.set(e.project || '(no project)', (byProject.get(e.project || '(no project)') || 0) + e.hours);
+  for (const e of r.entries) byProject.set(e.project || NO_PROJECT, (byProject.get(e.project || NO_PROJECT) || 0) + e.hours);
   return `
     <div style="margin-top:12px">
       ${r.error ? `<div class="note err">${esc(r.error)}</div>` : `
@@ -199,7 +200,8 @@ function importResult(r, inv) {
           ${r.skipped.length ? `<br>Skipped ${r.skipped.length} row(s): ${esc(r.skipped.slice(0, 3).map((x) => `line ${x.line} (${x.reason})`).join('; '))}` : ''}
           ${noDate ? `<br>${noDate} entries have no readable date.` : ''}
         </div>
-        <div class="totals muted">${[...byProject].map(([p, h]) => `<div><span>${esc(p)}</span><span>${formatQty(h)} h</span></div>`).join('')}</div>`}
+        <p class="muted" style="margin-bottom:4px">Untick projects you do not want to invoice now:</p>
+        ${[...byProject].map(([p, h]) => `<label class="check projectpick"><span><input type="checkbox" data-import-project value="${esc(p)}" checked>${esc(p)}</span><span class="muted">${formatQty(h)} h</span></label>`).join('')}`}
       <details ${r.error ? 'open' : ''}><summary class="muted">Column mapping (fix if the guess is wrong)</summary>
         ${FIELDS.map((f) => `<label>${f}<select data-map="${f}">
           <option value="">– none –</option>
@@ -215,8 +217,33 @@ function importResult(r, inv) {
           <p class="muted">That flag usually says whether the <em>studio</em> can bill the hours to <em>its</em> customer. You probably still get paid for them, so they are included unless you tick this.</p>` : ''}
         ${dupes.length ? `<div class="note err">${dupes.length} of these entries (${sum(dupes)} h) are already on another invoice.</div>
           <label class="check"><input type="checkbox" data-import-skipdupes checked>Skip entries already on another invoice</label>` : ''}
-        <div class="row"><button class="primary" data-action="import-apply">${inv.entries.length ? 'Replace hours on this invoice' : 'Use these hours'}</button></div>` : ''}
+        <div class="row">
+          <button class="primary" data-action="import-apply">${inv.entries.length ? 'Replace hours on this invoice' : 'All on this one invoice'}</button>
+          ${byProject.size > 1 ? '<button data-action="import-split">One invoice per project</button>' : ''}
+        </div>
+        ${byProject.size > 1 ? '<p class="muted" style="margin-top:8px">“One invoice per project” puts the first ticked project on this draft and creates one more draft for each other project. Each gets its own number when you finalize it.</p>' : ''}` : ''}
     </div>`;
+}
+
+const NO_PROJECT = '(no project)';
+
+// The entries from the import box that survive the date, billable, duplicate and project filters.
+function pickedEntries(inv) {
+  const q = (sel) => app.querySelector(sel);
+  const from = q('[data-import-from]').value;
+  const to = q('[data-import-to]').value;
+  const dropNonBillable = q('[data-import-billable]')?.checked;
+  const taken = q('[data-import-skipdupes]')?.checked ? invoicedIds(inv) : new Set();
+  const projects = new Set([...app.querySelectorAll('[data-import-project]:checked')].map((el) => el.value));
+  return importUi.result.entries.filter((e) => (!from || !e.date || e.date >= from) && (!to || !e.date || e.date <= to)
+    && (!dropNonBillable || e.billable) && !taken.has(e.id) && projects.has(e.project || NO_PROJECT));
+}
+
+function setEntries(inv, entries) {
+  inv.entries = entries;
+  const dates = entries.map((e) => e.date).filter(Boolean).sort();
+  if (dates.length) { inv.periodFrom = dates[0]; inv.periodTo = dates.at(-1); }
+  rebuildItems(inv);
 }
 
 // Moco entry IDs that are already on some other invoice (guards against billing hours twice).
@@ -277,6 +304,7 @@ ${esc(c.address || '')}${c.vatId ? `\nUSt-IdNr.: ${esc(c.vatId)}` : ''}</div>
       <div><span>Leistungszeitraum</span><span>${formatDate(inv.periodFrom)} – ${formatDate(inv.periodTo)}</span></div>
     </div>
     <h1>${inv.stornoOf ? 'Stornorechnung' : 'Rechnung'}</h1>
+    ${inv.subject ? `<p class="subject">${esc(inv.subject)}</p>` : ''}
     <table>
       <thead><tr><th>Pos.</th><th>Beschreibung</th><th class="r">Menge</th><th class="r">Einzelpreis</th><th class="r">Betrag</th></tr></thead>
       <tbody>${inv.items.map((it, i) => `<tr>
@@ -490,7 +518,7 @@ const actions = {
     const inv = {
       id: uid(), status: 'draft', number: '', clientId: client?.id || '', date: today(),
       periodFrom: '', periodTo: '', rate: Number(client?.rate) || Number(state.settings.defaultRate) || 0,
-      grouping: 'projectTask', items: [], entries: [], includeTimesheet: true, notes: '',
+      grouping: 'projectTask', items: [], entries: [], includeTimesheet: true, notes: '', subject: '',
     };
     state.invoices.push(inv);
     importUi = { rows: null, result: null };
@@ -502,20 +530,36 @@ const actions = {
     render();
   },
   'import-apply'({ inv }) {
-    const q = (sel) => app.querySelector(sel);
-    const from = q('[data-import-from]').value;
-    const to = q('[data-import-to]').value;
-    const dropNonBillable = q('[data-import-billable]')?.checked;
-    const taken = q('[data-import-skipdupes]')?.checked ? invoicedIds(inv) : new Set();
-    const picked = importUi.result.entries.filter((e) => (!from || !e.date || e.date >= from) && (!to || !e.date || e.date <= to)
-      && (!dropNonBillable || e.billable) && !taken.has(e.id));
+    const picked = pickedEntries(inv);
     if (!picked.length) { alert('No entries match those filters.'); return; }
-    inv.entries = picked;
-    const dates = inv.entries.map((e) => e.date).filter(Boolean).sort();
-    if (dates.length) { inv.periodFrom = dates[0]; inv.periodTo = dates.at(-1); }
-    rebuildItems(inv);
+    setEntries(inv, picked);
     importUi = { rows: null, result: null };
     save(); render();
+  },
+  'import-split'({ inv }) {
+    const groups = new Map();
+    for (const e of pickedEntries(inv)) {
+      const k = e.project || NO_PROJECT;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(e);
+    }
+    if (!groups.size) { alert('No entries match those filters.'); return; }
+    if (groups.size > 1 && !confirm(`Create ${groups.size} separate draft invoices, one per project?`)) return;
+    [...groups].forEach(([project, entries], i) => {
+      let target = inv;
+      if (i > 0) {
+        target = { ...structuredClone(inv), id: uid(), items: [], entries: [] };
+        state.invoices.push(target);
+      }
+      // Within one project the project name is the heading, so lines only need the task.
+      target.grouping = 'task';
+      const customer = entries[0].customer;
+      target.subject = project === NO_PROJECT ? '' : `Projekt: ${project}${customer ? ` (${customer})` : ''}`;
+      setEntries(target, entries);
+    });
+    importUi = { rows: null, result: null };
+    save();
+    if (groups.size > 1) go('invoices'); else render();
   },
   'add-item'({ inv }) { inv.items.push({ desc: '', qty: 1, unit: 'h', price: Number(inv.rate) || 0 }); save(); render(); },
   'del-item'({ inv }, el) { inv.items.splice(Number(el.dataset.i), 1); save(); render(); },
@@ -570,7 +614,7 @@ const actions = {
     const storno = {
       id: uid(), status: 'final', kind: 'storno', number, date: today(), clientId: inv.clientId,
       stornoOf: { number: inv.number, date: inv.date },
-      periodFrom: inv.periodFrom, periodTo: inv.periodTo, rate: inv.rate, grouping: inv.grouping,
+      subject: inv.subject || '', periodFrom: inv.periodFrom, periodTo: inv.periodTo, rate: inv.rate, grouping: inv.grouping,
       items: inv.items.map((it) => ({ ...it, qty: -Number(it.qty) })),
       entries: [], includeTimesheet: false, notes: '',
       // Same frozen sender and client as the original, so tax treatment and addresses match exactly.
