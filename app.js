@@ -17,7 +17,7 @@ const defaults = () => ({
     vatRate: 19, paymentDays: 14, defaultRate: 0,
     numberPrefix: 'RE-', nextNumber: 1,
   },
-  clients: [{ id: 'sonnenstudio', name: 'SonnenStudio', address: '', vatId: '', rate: 0 }],
+  clients: [{ id: 'sonnenstudio', name: 'MPS Sonnenstudio Motion Picture Services Köln GmbH', address: 'Höninger Weg 280\n50969 Köln', vatId: '', rate: 0 }],
   invoices: [],
 });
 
@@ -41,7 +41,7 @@ let importUi = { rows: null, result: null };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = document.getElementById('app');
-const route = () => (location.hash.replace(/^#\/?/, '') || 'invoices').split('/');
+const route = () => (location.hash.replace(/^#\/?/, '').split('?')[0] || 'invoices').split('/');
 const go = (path) => { location.hash = `#/${path}`; };
 const findInvoice = (id) => state.invoices.find((i) => i.id === id);
 const findClient = (id) => state.clients.find((c) => c.id === id);
@@ -365,6 +365,24 @@ function viewSettings() {
     </div>`;
 }
 
+// A setup link (#/setup?taxNumber=...&name=...) pre-fills Settings on a new device.
+// Values are only shown here; nothing is saved until the button is pressed,
+// so a link from someone else cannot silently swap e.g. your IBAN.
+const SETUP_KEYS = { name: 'Name', address: 'Address', email: 'Email', phone: 'Phone', taxNumber: 'Steuernummer', vatId: 'USt-IdNr.', wIdNr: 'W-IdNr.', iban: 'IBAN', bic: 'BIC', bank: 'Bank' };
+function setupParams() {
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  return Object.keys(SETUP_KEYS).filter((k) => params.get(k)).map((k) => [k, params.get(k)]);
+}
+function viewSetup() {
+  const values = setupParams();
+  if (!values.length) return '<h1>Setup</h1><p>This setup link contains no values.</p><a class="btn" href="#/settings">Open Settings</a>';
+  return `
+    <h1>Setup</h1>
+    <p>This link wants to save the following to your Settings on this device. Check every value.</p>
+    <div class="card totals">${values.map(([k, v]) => `<div><span class="muted">${SETUP_KEYS[k]}</span><strong>${esc(v)}</strong></div>`).join('')}</div>
+    <div class="row"><button class="primary" data-action="apply-setup">Save to Settings</button><a class="btn" href="#/invoices">Cancel</a></div>`;
+}
+
 // ---------- Rendering & events ----------
 
 function render() {
@@ -376,6 +394,7 @@ function render() {
     clients: viewClients,
     client: () => viewClient(findClient(id)),
     settings: viewSettings,
+    setup: viewSetup,
   };
   app.innerHTML = (views[name] || viewInvoices)();
   const tab = { invoice: 'invoices', preview: 'invoices', client: 'clients' }[name] || name;
@@ -510,6 +529,10 @@ const actions = {
     document.title = inv.number ? `Rechnung ${inv.number}` : 'Rechnung Entwurf'; // becomes the PDF file name
     window.print();
     document.title = old;
+  },
+  'apply-setup'() {
+    for (const [k, v] of setupParams()) state.settings[k] = v;
+    save(); go('settings');
   },
   'new-client'() {
     const c = { id: uid(), name: '', address: '', vatId: '', rate: 0 };
