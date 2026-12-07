@@ -368,7 +368,7 @@ function viewSettings() {
 // A setup link (#/setup?taxNumber=...&name=...) pre-fills Settings on a new device.
 // Values are only shown here; nothing is saved until the button is pressed,
 // so a link from someone else cannot silently swap e.g. your IBAN.
-const SETUP_KEYS = { name: 'Name', address: 'Address', email: 'Email', phone: 'Phone', taxNumber: 'Steuernummer', vatId: 'USt-IdNr.', wIdNr: 'W-IdNr.', iban: 'IBAN', bic: 'BIC', bank: 'Bank' };
+const SETUP_KEYS = { name: 'Name', address: 'Address', email: 'Email', phone: 'Phone', taxNumber: 'Steuernummer', vatId: 'USt-IdNr.', wIdNr: 'W-IdNr.', iban: 'IBAN', bic: 'BIC', bank: 'Bank', defaultRate: 'Default hourly rate (€ net)' };
 function setupParams() {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   return Object.keys(SETUP_KEYS).filter((k) => params.get(k)).map((k) => [k, params.get(k)]);
@@ -531,7 +531,7 @@ const actions = {
     document.title = old;
   },
   'apply-setup'() {
-    for (const [k, v] of setupParams()) state.settings[k] = v;
+    for (const [k, v] of setupParams()) state.settings[k] = k === 'defaultRate' ? parseNumber(v) || 0 : v;
     save(); go('settings');
   },
   'new-client'() {
