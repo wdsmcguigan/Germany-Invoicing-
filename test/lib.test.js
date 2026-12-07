@@ -89,6 +89,14 @@ test('totals: 19 % VAT, Kleinunternehmer, and cent rounding', () => {
   assert.equal(totals(items, 'klein', 19).gross, 24385);
 });
 
+test('totals of a negated invoice mirror the original to the cent', () => {
+  const items = [{ qty: 1, price: 243.5 }]; // 19 % VAT = 46.265 -> half-cent case
+  const pos = totals(items, 'standard', 19);
+  const neg = totals(items.map((it) => ({ ...it, qty: -it.qty })), 'standard', 19);
+  assert.deepEqual([neg.net, neg.vat, neg.gross], [-pos.net, -pos.vat, -pos.gross]);
+  assert.equal(pos.vat, 4627);
+});
+
 test('formatting helpers', () => {
   assert.equal(formatMoney(123456789), '1.234.567,89 €');
   assert.equal(formatMoney(5), '0,05 €');

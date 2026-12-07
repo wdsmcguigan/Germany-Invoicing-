@@ -173,10 +173,14 @@ export function groupEntries(entries, mode, rate, fallbackLabel = 'Leistungen') 
 }
 
 // All money maths in integer cents to avoid floating point surprises.
+// Math.round rounds -2.5 to -2 but 2.5 to 3. A cancellation invoice must mirror
+// the original to the cent, so round half away from zero in both directions.
+const roundCents = (n) => Math.sign(n) * Math.round(Math.abs(n) + 1e-9);
+
 export function totals(items, taxMode, vatRate) {
-  const lines = items.map((it) => Math.round((Number(it.qty) || 0) * (Number(it.price) || 0) * 100));
+  const lines = items.map((it) => roundCents((Number(it.qty) || 0) * (Number(it.price) || 0) * 100));
   const net = lines.reduce((a, b) => a + b, 0);
-  const vat = taxMode === 'standard' ? Math.round((net * vatRate) / 100) : 0;
+  const vat = taxMode === 'standard' ? roundCents((net * vatRate) / 100) : 0;
   return { lines, net, vat, gross: net + vat };
 }
 

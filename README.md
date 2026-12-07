@@ -8,6 +8,7 @@ browser (phone or desktop), works offline, and can be added to the home screen.
 - German invoice layout with the fields § 14 UStG requires, plus an optional timesheet page (Leistungsnachweis)
 - VAT (19 %) or Kleinunternehmer (§ 19 UStG) mode
 - Sequential invoice numbers; finalized invoices are locked
+- Void a finalized invoice: mark it void if never sent, or cancel it with a Stornorechnung if it was
 - PDF via the browser's "Print / Save as PDF"
 - JSON backup export / import
 

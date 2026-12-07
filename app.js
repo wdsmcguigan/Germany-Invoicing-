@@ -74,14 +74,20 @@ function viewInvoices() {
       return `<a class="card listitem" href="#/invoice/${inv.id}">
         <div class="row between">
           <strong>${esc(inv.number || 'Draft')}</strong>
-          <span class="badge ${inv.status === 'final' ? 'final' : ''}">${inv.status === 'final' ? 'FINAL' : 'DRAFT'}</span>
+          ${badge(inv)}
         </div>
         <div class="row between">
           <span class="muted">${esc(c?.name || 'No client')} · ${formatDate(inv.date)}</span>
-          <span class="amount">${formatMoney(totalsOf(inv).gross)}</span>
+          <span class="amount ${inv.status === 'void' ? 'struck' : ''}">${formatMoney(totalsOf(inv).gross)}</span>
         </div>
       </a>`;
     }).join('')}`;
+}
+
+function badge(inv) {
+  if (inv.status === 'void') return '<span class="badge void">VOID</span>';
+  if (inv.kind === 'storno') return '<span class="badge final">STORNO</span>';
+  return inv.status === 'final' ? '<span class="badge final">FINAL</span>' : '<span class="badge">DRAFT</span>';
 }
 
 function setupHints() {
@@ -95,7 +101,7 @@ function setupHints() {
 
 function viewInvoice(inv) {
   if (!inv) return '<p>Invoice not found.</p><a class="btn" href="#/invoices">Back</a>';
-  if (inv.status === 'final') return viewPreview(inv);
+  if (inv.status !== 'draft') return viewPreview(inv);
   const t = totalsOf(inv);
   const s = state.settings;
   const check = checkInvoice(inv, s, clientOf(inv));
@@ -215,21 +221,35 @@ function importResult(r, inv) {
 
 // Moco entry IDs that are already on some other invoice (guards against billing hours twice).
 function invoicedIds(except) {
-  return new Set(state.invoices.filter((i) => i !== except).flatMap((i) => i.entries.map((e) => e.id).filter(Boolean)));
+  return new Set(state.invoices.filter((i) => i !== except && i.status !== 'void').flatMap((i) => i.entries.map((e) => e.id).filter(Boolean)));
 }
 
 function viewPreview(inv) {
   if (!inv) return '<p>Invoice not found.</p>';
-  const final = inv.status === 'final';
+  const locked = inv.status !== 'draft';
+  const storno = inv.kind === 'storno';
+  const status = inv.status === 'void'
+    ? `<div class="note err"><strong>Voided.</strong> ${inv.voidedBy
+      ? `Cancelled by Stornorechnung ${esc(inv.voidedBy)}. Send that document to the client.`
+      : 'Marked as never sent. Do not send this document.'} The number ${esc(inv.number)} stays used and is never reissued.</div>`
+    : storno ? `<p class="muted">This Stornorechnung cancels invoice ${esc(inv.stornoOf.number)}. Send it to the client and keep both documents.</p>`
+    : locked ? '<p class="muted">This invoice is final and locked. If it is wrong, void it below and issue a corrected one.</p>'
+    : '<div class="note warn">This is a draft without an invoice number. Do not send it.</div>';
   return `
     <div class="noprint">
-      <div class="row between"><h1>${esc(inv.number || 'Preview')}</h1><a class="btn small" href="#/${final ? 'invoices' : `invoice/${inv.id}`}">Back</a></div>
+      <div class="row between"><h1>${esc(inv.number || 'Preview')}</h1><a class="btn small" href="#/${locked ? 'invoices' : `invoice/${inv.id}`}">Back</a></div>
       <div class="row" style="margin-bottom:12px">
         <button class="primary" data-action="print">Print / Save as PDF</button>
-        ${final ? '<button data-action="duplicate">Duplicate as new draft</button>' : ''}
+        ${locked && !storno ? `<button data-action="duplicate">${inv.status === 'void' ? 'Create corrected draft' : 'Duplicate as new draft'}</button>` : ''}
       </div>
-      ${final ? '<p class="muted">This invoice is final and locked. If it is wrong, do not edit it: issue a correction (Storno) and a new invoice.</p>'
-        : '<div class="note warn">This is a draft without an invoice number. Do not send it.</div>'}
+      ${status}
+      ${inv.status === 'final' && !storno ? `<details class="card"><summary><strong>Void this invoice…</strong></summary>
+        <p class="muted" style="margin-top:10px">Which one applies? Be honest with yourself: “sent” includes emailing the PDF, even informally.</p>
+        <button class="danger" data-action="void-storno">I already sent it</button>
+        <p class="muted">Creates a Stornorechnung (cancellation invoice) with the next invoice number and the same amounts as negatives. You send that to the client so their books cancel out.</p>
+        <button class="danger" data-action="void-unsent">I never sent it to anyone</button>
+        <p class="muted">Just marks it void. Nothing needs to go to the client.</p>
+      </details>` : ''}
     </div>
     <div class="sheetwrap">${sheetInvoice(inv)}${inv.includeTimesheet && inv.entries.length ? sheetTimesheet(inv) : ''}</div>`;
 }
@@ -243,7 +263,7 @@ function sheetInvoice(inv) {
   const taxId = [s.taxNumber && `Steuernummer: ${s.taxNumber}`, s.vatId && `USt-IdNr.: ${s.vatId}`, s.wIdNr && `W-IdNr.: ${s.wIdNr}`].filter(Boolean).join('\n');
   const firstLine = (s.address || '').split('\n').map((l) => l.trim()).filter(Boolean).join(', ');
   return `<section class="sheet">
-    ${inv.status === 'final' ? '' : '<div class="draft">ENTWURF</div>'}
+    ${inv.status === 'draft' ? '<div class="draft">ENTWURF</div>' : inv.status === 'void' ? '<div class="draft">STORNIERT</div>' : ''}
     <div class="from"><strong>${esc(s.name)}</strong>
 ${esc(s.address)}
 ${esc([s.email, s.phone].filter(Boolean).join('\n'))}</div>
@@ -253,9 +273,10 @@ ${esc(c.address || '')}${c.vatId ? `\nUSt-IdNr.: ${esc(c.vatId)}` : ''}</div>
     <div class="meta">
       <div><span>Rechnungsnummer</span><strong>${esc(inv.number || '–')}</strong></div>
       <div><span>Rechnungsdatum</span><span>${formatDate(inv.date)}</span></div>
+      ${inv.stornoOf ? `<div><span>Storno zu Rechnung</span><span>${esc(inv.stornoOf.number)}</span></div>` : ''}
       <div><span>Leistungszeitraum</span><span>${formatDate(inv.periodFrom)} – ${formatDate(inv.periodTo)}</span></div>
     </div>
-    <h1>Rechnung</h1>
+    <h1>${inv.stornoOf ? 'Stornorechnung' : 'Rechnung'}</h1>
     <table>
       <thead><tr><th>Pos.</th><th>Beschreibung</th><th class="r">Menge</th><th class="r">Einzelpreis</th><th class="r">Betrag</th></tr></thead>
       <tbody>${inv.items.map((it, i) => `<tr>
@@ -270,9 +291,9 @@ ${esc(c.address || '')}${c.vatId ? `\nUSt-IdNr.: ${esc(c.vatId)}` : ''}</div>
         <div><span>zzgl. ${formatQty(s.vatRate)} % USt.</span><span>${formatMoney(t.vat)}</span></div>` : ''}
       <div class="gross"><span>Gesamtbetrag</span><span>${formatMoney(t.gross)}</span></div>
     </div>
-    <div class="text">${s.taxMode === 'klein' ? 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.\n' : ''}Bitte überweisen Sie den Gesamtbetrag${due ? ` bis zum ${formatDate(due)}` : ''} unter Angabe der Rechnungsnummer auf das unten genannte Konto.${inv.notes ? `\n\n${esc(inv.notes)}` : ''}
-
-Vielen Dank für die Zusammenarbeit!</div>
+    <div class="text">${s.taxMode === 'klein' ? 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.\n' : ''}${inv.stornoOf
+    ? `Hiermit wird die Rechnung Nr. ${esc(inv.stornoOf.number)} vom ${formatDate(inv.stornoOf.date)} vollständig storniert. Bitte betrachten Sie diese als gegenstandslos. Ein bereits gezahlter Betrag wird erstattet.`
+    : `Bitte überweisen Sie den Gesamtbetrag${due ? ` bis zum ${formatDate(due)}` : ''} unter Angabe der Rechnungsnummer auf das unten genannte Konto.`}${inv.notes ? `\n\n${esc(inv.notes)}` : ''}${inv.stornoOf ? '' : '\n\nVielen Dank für die Zusammenarbeit!'}</div>
     <div class="footer">
       <div>${esc(s.name)}
 ${esc(s.address)}</div>
@@ -415,7 +436,7 @@ function setPath(path, value) {
   const roots = { settings: state.settings, inv, client };
   const parts = path.split('.');
   let obj = roots[parts[0]];
-  if (!obj || (parts[0] === 'inv' && inv.status === 'final')) return;
+  if (!obj || (parts[0] === 'inv' && inv.status !== 'draft')) return;
   for (const p of parts.slice(1, -1)) obj = obj[p];
   obj[parts.at(-1)] = value;
   if (path === 'inv.clientId') {
@@ -520,19 +541,45 @@ const actions = {
   },
   duplicate({ inv }) {
     const copy = { ...structuredClone(inv), id: uid(), status: 'draft', number: '', date: today() };
-    delete copy.sender; delete copy.client;
+    delete copy.sender; delete copy.client; delete copy.voidedBy; delete copy.voidedAt;
     state.invoices.push(copy);
     save(); go(`invoice/${copy.id}`);
   },
   print({ inv }) {
     const old = document.title;
-    document.title = inv.number ? `Rechnung ${inv.number}` : 'Rechnung Entwurf'; // becomes the PDF file name
+    document.title = inv.number ? `${inv.stornoOf ? 'Stornorechnung' : 'Rechnung'} ${inv.number}` : 'Rechnung Entwurf'; // becomes the PDF file name
     window.print();
     document.title = old;
   },
   'apply-setup'() {
     for (const [k, v] of setupParams()) state.settings[k] = k === 'defaultRate' ? parseNumber(v) || 0 : v;
     save(); go('settings');
+  },
+  'void-unsent'({ inv }) {
+    if (inv.status !== 'final' || inv.kind === 'storno') return;
+    if (!confirm(`Mark ${inv.number} as void? Only do this if nobody has received it. This cannot be undone.`)) return;
+    inv.status = 'void'; inv.voidedAt = today();
+    save(); render();
+  },
+  'void-storno'({ inv }) {
+    if (inv.status !== 'final' || inv.kind === 'storno') return;
+    const s = state.settings;
+    const number = invoiceNumber(s.numberPrefix, today(), s.nextNumber);
+    if (state.invoices.some((i) => i.number === number)) { alert(`Invoice number ${number} already exists. Fix the counter in Settings.`); return; }
+    if (!confirm(`Cancel ${inv.number} with Stornorechnung ${number}? This cannot be undone.`)) return;
+    const storno = {
+      id: uid(), status: 'final', kind: 'storno', number, date: today(), clientId: inv.clientId,
+      stornoOf: { number: inv.number, date: inv.date },
+      periodFrom: inv.periodFrom, periodTo: inv.periodTo, rate: inv.rate, grouping: inv.grouping,
+      items: inv.items.map((it) => ({ ...it, qty: -Number(it.qty) })),
+      entries: [], includeTimesheet: false, notes: '',
+      // Same frozen sender and client as the original, so tax treatment and addresses match exactly.
+      sender: structuredClone(senderOf(inv)), client: structuredClone(clientOf(inv)),
+    };
+    state.invoices.push(storno);
+    s.nextNumber = Number(s.nextNumber) + 1;
+    inv.status = 'void'; inv.voidedAt = today(); inv.voidedBy = number;
+    save(); go(`invoice/${storno.id}`);
   },
   'new-client'() {
     const c = { id: uid(), name: '', address: '', vatId: '', rate: 0 };
