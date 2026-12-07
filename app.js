@@ -12,7 +12,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const defaults = () => ({
   settings: {
     name: '', address: '', email: '', phone: '',
-    taxNumber: '', vatId: '', iban: '', bic: '', bank: '',
+    taxNumber: '', vatId: '', wIdNr: '', iban: '', bic: '', bank: '',
     taxMode: 'standard', // 'standard' = charge VAT, 'klein' = Kleinunternehmer § 19 UStG
     vatRate: 19, paymentDays: 14, defaultRate: 0,
     numberPrefix: 'RE-', nextNumber: 1,
@@ -240,7 +240,7 @@ function sheetInvoice(inv) {
   const c = clientOf(inv) || {};
   const t = totalsOf(inv);
   const due = inv.date ? addDays(inv.date, Number(s.paymentDays) || 0) : '';
-  const taxId = [s.taxNumber && `Steuernummer: ${s.taxNumber}`, s.vatId && `USt-IdNr.: ${s.vatId}`].filter(Boolean).join('\n');
+  const taxId = [s.taxNumber && `Steuernummer: ${s.taxNumber}`, s.vatId && `USt-IdNr.: ${s.vatId}`, s.wIdNr && `W-IdNr.: ${s.wIdNr}`].filter(Boolean).join('\n');
   const firstLine = (s.address || '').split('\n').map((l) => l.trim()).filter(Boolean).join(', ');
   return `<section class="sheet">
     ${inv.status === 'final' ? '' : '<div class="draft">ENTWURF</div>'}
@@ -331,8 +331,10 @@ function viewSettings() {
       ${field('Phone (optional)', 'settings.phone', s.phone, { type: 'tel' })}
     </div>
     <div class="card"><h2>Tax</h2>
-      ${field('Steuernummer', 'settings.taxNumber', s.taxNumber)}
-      ${field('USt-IdNr. (optional, starts with DE)', 'settings.vatId', s.vatId)}
+      ${field('Steuernummer (from your Finanzamt, e.g. 123/4567/8901)', 'settings.taxNumber', s.taxNumber)}
+      ${field('USt-IdNr. (optional; only if you were issued a VAT ID)', 'settings.vatId', s.vatId)}
+      ${field('W-IdNr. (optional; Wirtschafts-Identifikationsnummer)', 'settings.wIdNr', s.wIdNr)}
+      <p class="muted">The invoice needs the Steuernummer or a USt-IdNr. Never put your 11-digit personal Steuer-ID on an invoice.</p>
       <label>VAT treatment<select data-bind="settings.taxMode">
         <option value="standard" ${s.taxMode === 'standard' ? 'selected' : ''}>Charge VAT (Regelbesteuerung)</option>
         <option value="klein" ${s.taxMode === 'klein' ? 'selected' : ''}>Kleinunternehmer § 19 UStG (no VAT)</option>
