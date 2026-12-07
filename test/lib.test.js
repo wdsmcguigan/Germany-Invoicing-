@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { deflateRawSync } from 'node:zlib';
 import {
   parseMoco, parseHours, parseNumber, parseDate, mapColumns, groupEntries,
-  totals, formatMoney, invoiceNumber, addDays, checkInvoice, detectDelimiter,
+  totals, formatMoney, invoiceNumber, addDays, checkInvoice, detectDelimiter, xlsxToRows, parseMocoRows,
 } from '../lib.js';
 
 test('parseHours handles decimal comma, dot, h:mm and h/m notation', () => {
@@ -32,6 +33,9 @@ test('parseDate handles German and ISO dates', () => {
 test('mapColumns prefers real columns over id-like ones', () => {
   const m = mapColumns(['Datum', 'Projektnummer', 'Projekt', 'Leistung', 'Beschreibung', 'Stunden', 'Verrechenbar']);
   assert.deepEqual(m, { date: 0, project: 2, task: 3, desc: 4, hours: 5, billable: 6 });
+  // the real Moco "Stundenauszug" header row
+  const real = mapColumns(['ID', 'Datum', 'Person', 'Team', 'Kunde', 'Projektnummer', 'Projekt', 'Projektleitung', 'Leistung', 'Beschreibung', 'Markierung', 'Stunden erfasst', 'Verrechenbar', 'Referenz', 'Erstellt am', 'Geändert am']);
+  assert.deepEqual(real, { date: 1, customer: 4, project: 6, task: 8, desc: 9, hours: 11, billable: 12, id: 0 });
 });
 
 test('parseMoco: German semicolon export with quotes and non-billable rows', () => {
@@ -100,4 +104,39 @@ test('checkInvoice blocks incomplete invoices and warns about the tax number', (
   assert.equal(ok.warnings.length, 2);
   const bad = checkInvoice({ ...inv, items: [] }, {}, { name: 'C' });
   assert.equal(bad.errors.length, 3);
+});
+
+// Build a minimal .xlsx (zip) in memory, shaped like Moco's export.
+function makeZip(files) {
+  const parts = []; const central = []; let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const n = Buffer.from(name); const data = deflateRawSync(Buffer.from(content));
+    const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(data.length, 18); local.writeUInt16LE(n.length, 26);
+    const cd = Buffer.alloc(46); cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE(8, 10);
+    cd.writeUInt32LE(data.length, 20); cd.writeUInt16LE(n.length, 28); cd.writeUInt32LE(offset, 42);
+    parts.push(local, n, data); central.push(cd, n); offset += 30 + n.length + data.length;
+  }
+  const cdBuf = Buffer.concat(central); const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(cdBuf.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, cdBuf, end]);
+}
+
+test('xlsxToRows reads shared strings, inline strings, numbers and gaps', async () => {
+  const zip = makeZip({
+    'xl/sharedStrings.xml': '<sst><si><t>ID</t></si><si><t>Datum</t></si><si><t>Projekt</t></si><si><t>Stunden erfasst</t></si><si><t>Verrechenbar</t></si><si><t>19.10.2026</t></si><si><t>Technik &amp; Wartung</t></si><si><t>Nein</t></si></sst>',
+    'xl/worksheets/sheet1.xml': '<worksheet><cols><col width="1"/></cols><sheetData>'
+      + '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c></row>'
+      + '<row r="2"><c r="A2" t="n"><v>111</v></c><c r="B2" t="s"><v>5</v></c><c r="C2" t="s"><v>6</v></c><c r="D2" t="n"><v>4.5</v></c><c r="E2" t="s"><v>7</v></c></row>'
+      + '<row r="3"><c r="A3"><v>112</v></c><c r="B3"><v>46315</v></c><c r="C3" t="inlineStr"><is><t></t></is></c><c r="E3" s="1"/></row>'
+      + '</sheetData></worksheet>',
+  });
+  const rows = await xlsxToRows(zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength));
+  assert.deepEqual(rows[1], ['111', '19.10.2026', 'Technik & Wartung', '4.5', 'Nein']);
+  assert.deepEqual(rows[2], ['112', '46315', '', '', '']);
+  const r = parseMocoRows(rows);
+  assert.equal(r.entries.length, 1);
+  assert.deepEqual(r.entries[0], { id: '111', date: '2026-10-19', customer: '', project: 'Technik & Wartung', task: '', desc: '', hours: 4.5, billable: false });
+  assert.equal(parseDate('46315'), '2026-10-20');
 });

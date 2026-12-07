@@ -38,7 +38,7 @@ export function parseDelimited(text, delimiter = detectDelimiter(text)) {
   return rows.filter((r) => r.some((c) => c.trim() !== ''));
 }
 
-export const FIELDS = ['date', 'project', 'task', 'desc', 'hours', 'billable'];
+export const FIELDS = ['date', 'customer', 'project', 'task', 'desc', 'hours', 'billable', 'id'];
 
 const SYNONYMS = {
   date: ['datum', 'date', 'tag', 'day'],
@@ -47,6 +47,8 @@ const SYNONYMS = {
   desc: ['beschreibung', 'description', 'notiz', 'note', 'notes', 'text', 'kommentar', 'comment'],
   hours: ['stunden', 'hours', 'dauer', 'duration', 'std', 'std.', 'zeit', 'time'],
   billable: ['verrechenbar', 'billable', 'abrechenbar'],
+  customer: ['kunde', 'customer', 'client', 'auftraggeber'],
+  id: ['id'],
 };
 const ID_LIKE = /(nr|nummer|number|id|code|kürzel)\b/;
 
@@ -88,6 +90,9 @@ export function parseNumber(raw) {
 // "31.10.2026" | "31.10.26" | "2026-10-31" | "31/10/2026" -> "2026-10-31" ; '' if not understood
 export function parseDate(raw) {
   const s = String(raw ?? '').trim();
+  if (/^\d{5}(\.\d+)?$/.test(s)) { // Excel stores real dates as days since 1899-12-30
+    return new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(s)) * 86400000).toISOString().slice(0, 10);
+  }
   let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (m) return iso(+m[1], +m[2], +m[3]);
   m = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{2}|\d{4})$/);
@@ -101,23 +106,29 @@ function iso(y, mo, d) {
 
 const NO = ['nein', 'no', 'false', '0', 'n', ''];
 
-// Parse a Moco activity export (CSV or pasted table).
-// mapping: optional { field: columnIndex } to override the guess.
+// Parse a Moco activity export given as text (CSV or pasted table).
 export function parseMoco(text, mapping) {
-  const rows = parseDelimited(text);
+  return parseMocoRows(parseDelimited(text), mapping);
+}
+
+// rows: array of arrays, first row = headers (from CSV or from xlsxToRows).
+// mapping: optional { field: columnIndex } to override the guess.
+export function parseMocoRows(rows, mapping) {
   if (rows.length < 2) return { headers: rows[0] || [], mapping: {}, entries: [], skipped: [], error: 'No data rows found.' };
-  const headers = rows[0].map((h) => h.trim());
+  const headers = rows[0].map((h) => String(h).trim());
   const map = mapping || mapColumns(headers);
   if (map.hours === undefined) return { headers, mapping: map, entries: [], skipped: [], error: 'Could not find an hours column. Pick it manually below.' };
   const entries = [];
   const skipped = [];
   rows.slice(1).forEach((r, i) => {
-    const cell = (f) => (map[f] === undefined ? '' : (r[map[f]] ?? '').trim());
+    const cell = (f) => (map[f] === undefined ? '' : String(r[map[f]] ?? '').trim());
     const hours = parseHours(cell('hours'));
     if (!Number.isFinite(hours)) { skipped.push({ line: i + 2, reason: `hours "${cell('hours')}" not understood` }); return; }
     if (hours === 0) return;
     entries.push({
+      id: cell('id'),
       date: parseDate(cell('date')),
+      customer: cell('customer'),
       project: cell('project'),
       task: cell('task'),
       desc: cell('desc'),
@@ -132,9 +143,9 @@ export function parseMoco(text, mapping) {
 // ---------- Invoice maths ----------
 
 export const GROUPINGS = {
-  task: 'One line per task',
-  project: 'One line per project',
   projectTask: 'One line per project + task',
+  project: 'One line per project',
+  task: 'One line per task',
   single: 'One single line',
   entry: 'One line per time entry',
 };
@@ -210,4 +221,68 @@ export function checkInvoice(inv, sender, client) {
   if (!sender.taxNumber && !sender.vatId) warnings.push('No Steuernummer / USt-IdNr. set. Without it the invoice is not formally valid in Germany and you will have to re-issue it later.');
   if (!sender.iban) warnings.push('No IBAN set, so the client does not know where to pay.');
   return { errors, warnings };
+}
+
+// ---------- Excel (.xlsx) reading ----------
+// An .xlsx file is a zip archive of XML files. This reads the first worksheet
+// into the same rows-of-strings shape the CSV parser produces. No library needed:
+// browsers (and Node) can decompress via DecompressionStream.
+
+const unxml = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, e) => {
+  if (e[0] === '#') return String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+  return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[e.toLowerCase()];
+});
+const textRuns = (xml) => [...xml.replace(/<t\s*\/>/g, '').matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((m) => unxml(m[1])).join('');
+
+async function unzip(buf) {
+  const bytes = new Uint8Array(buf);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = bytes.length - 22;
+  while (end >= 0 && dv.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('Not a valid .xlsx file.');
+  const count = dv.getUint16(end + 10, true);
+  let p = dv.getUint32(end + 16, true);
+  const dec = new TextDecoder();
+  const entries = {};
+  for (let i = 0; i < count; i++) {
+    const nameLen = dv.getUint16(p + 28, true);
+    entries[dec.decode(bytes.subarray(p + 46, p + 46 + nameLen))] = {
+      method: dv.getUint16(p + 10, true), size: dv.getUint32(p + 20, true), offset: dv.getUint32(p + 42, true),
+    };
+    p += 46 + nameLen + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+  }
+  return {
+    names: Object.keys(entries),
+    async text(name) {
+      const e = entries[name];
+      if (!e) return '';
+      const start = e.offset + 30 + dv.getUint16(e.offset + 26, true) + dv.getUint16(e.offset + 28, true);
+      const data = bytes.subarray(start, start + e.size);
+      if (e.method === 0) return dec.decode(data);
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return dec.decode(await new Response(stream).arrayBuffer());
+    },
+  };
+}
+
+export async function xlsxToRows(buf) {
+  const zip = await unzip(buf);
+  const sheetName = zip.names.filter((n) => /^xl\/worksheets\/[^/]+\.xml$/.test(n)).sort()[0];
+  if (!sheetName) throw new Error('No worksheet found in this file.');
+  const shared = [...(await zip.text('xl/sharedStrings.xml')).matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)].map((m) => textRuns(m[1]));
+  const rows = [];
+  for (const rowM of (await zip.text(sheetName)).matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+    const row = [];
+    for (const [, attrs, inner = ''] of rowM[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const ref = (attrs.match(/\br="([A-Z]+)\d+"/) || [])[1];
+      const type = (attrs.match(/\bt="([^"]+)"/) || [])[1];
+      const col = ref ? [...ref].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 : row.length;
+      const v = (inner.match(/<v\b[^>]*>([\s\S]*?)<\/v>/) || [])[1] ?? '';
+      const value = type === 's' ? shared[Number(v)] ?? '' : type === 'inlineStr' ? textRuns(inner) : unxml(v);
+      while (row.length < col) row.push('');
+      row[col] = value;
+    }
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
 }

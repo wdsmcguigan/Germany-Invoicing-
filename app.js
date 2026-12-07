@@ -1,6 +1,6 @@
 import {
-  parseMoco, groupEntries, totals, formatMoney, formatQty, formatDate, addDays,
-  invoiceNumber, checkInvoice, parseNumber, GROUPINGS, FIELDS,
+  groupEntries, totals, formatMoney, formatQty, formatDate, addDays,
+  invoiceNumber, checkInvoice, parseNumber, GROUPINGS, FIELDS, parseMocoRows, parseDelimited, xlsxToRows,
 } from './lib.js';
 
 // ---------- State (everything lives in this browser's localStorage) ----------
@@ -35,7 +35,7 @@ function save() {
 }
 
 // Temporary UI state for the Moco import box (not persisted).
-let importUi = { text: '', result: null, mapping: null };
+let importUi = { rows: null, result: null };
 
 // ---------- Helpers ----------
 
@@ -120,10 +120,12 @@ function viewInvoice(inv) {
 
     <div class="card">
       <h2>Import hours from Moco</h2>
-      <p class="muted">In Moco, export your time entries as CSV, then choose the file here or paste its contents. Excel (.xlsx) files are not supported: pick CSV.</p>
-      <input type="file" accept=".csv,.txt,text/csv,text/plain" data-action-change="import-file">
-      <label style="margin-top:10px">…or paste here<textarea data-import-text placeholder="Datum;Projekt;Leistung;Beschreibung;Stunden">${esc(importUi.text)}</textarea></label>
-      <button data-action="import-parse">Read entries</button>
+      <p class="muted">Choose the “Stundenauszug” file Moco gives you (Excel .xlsx or CSV).</p>
+      <input type="file" accept=".xlsx,.csv,.txt" data-action-change="import-file">
+      <details style="margin-top:10px"><summary class="muted">…or paste CSV text</summary>
+        <textarea data-import-text placeholder="Datum;Projekt;Leistung;Beschreibung;Stunden"></textarea>
+        <button data-action="import-parse" style="margin-top:8px">Read entries</button>
+      </details>
       ${r ? importResult(r, inv) : ''}
     </div>
 
@@ -174,19 +176,24 @@ function viewInvoice(inv) {
 
 function importResult(r, inv) {
   if (r.error && !r.headers.length) return `<div class="note err" style="margin-top:10px">${esc(r.error)}</div>`;
-  const billable = r.entries.filter((e) => e.billable);
-  const hours = (list) => formatQty(list.reduce((a, e) => a + e.hours, 0));
+  const sum = (list) => formatQty(list.reduce((a, e) => a + e.hours, 0));
+  const nonBillable = r.entries.filter((e) => !e.billable);
   const noDate = r.entries.filter((e) => !e.date).length;
+  const dates = r.entries.map((e) => e.date).filter(Boolean).sort();
+  const dupes = r.entries.filter((e) => e.id && invoicedIds(inv).has(e.id));
+  const byProject = new Map();
+  for (const e of r.entries) byProject.set(e.project || '(no project)', (byProject.get(e.project || '(no project)') || 0) + e.hours);
   return `
     <div style="margin-top:12px">
       ${r.error ? `<div class="note err">${esc(r.error)}</div>` : `
         <div class="note warn">
-          Found <strong>${r.entries.length}</strong> entries, <strong>${hours(r.entries)} h</strong> total
-          (${billable.length} billable, ${hours(billable)} h).
-          <strong>Compare this total with what Moco shows before you continue.</strong>
+          Found <strong>${r.entries.length}</strong> entries, <strong>${sum(r.entries)} h</strong> in total,
+          ${formatDate(dates[0])} – ${formatDate(dates.at(-1))}.
+          <strong>Compare this with the total Moco shows.</strong>
           ${r.skipped.length ? `<br>Skipped ${r.skipped.length} row(s): ${esc(r.skipped.slice(0, 3).map((x) => `line ${x.line} (${x.reason})`).join('; '))}` : ''}
           ${noDate ? `<br>${noDate} entries have no readable date.` : ''}
-        </div>`}
+        </div>
+        <div class="totals muted">${[...byProject].map(([p, h]) => `<div><span>${esc(p)}</span><span>${formatQty(h)} h</span></div>`).join('')}</div>`}
       <details ${r.error ? 'open' : ''}><summary class="muted">Column mapping (fix if the guess is wrong)</summary>
         ${FIELDS.map((f) => `<label>${f}<select data-map="${f}">
           <option value="">– none –</option>
@@ -194,9 +201,21 @@ function importResult(r, inv) {
         </select></label>`).join('')}
       </details>
       ${r.entries.length ? `
-        <label class="check"><input type="checkbox" data-import-billable checked>Only billable entries</label>
+        <div class="row" style="margin-top:10px">
+          <div class="grow"><label>Only entries from<input type="date" data-import-from value="${dates[0] || ''}"></label></div>
+          <div class="grow"><label>to<input type="date" data-import-to value="${dates.at(-1) || ''}"></label></div>
+        </div>
+        ${nonBillable.length ? `<label class="check"><input type="checkbox" data-import-billable>Leave out the ${nonBillable.length} entries (${sum(nonBillable)} h) marked “Verrechenbar: Nein”</label>
+          <p class="muted">That flag usually says whether the <em>studio</em> can bill the hours to <em>its</em> customer. You probably still get paid for them, so they are included unless you tick this.</p>` : ''}
+        ${dupes.length ? `<div class="note err">${dupes.length} of these entries (${sum(dupes)} h) are already on another invoice.</div>
+          <label class="check"><input type="checkbox" data-import-skipdupes checked>Skip entries already on another invoice</label>` : ''}
         <div class="row"><button class="primary" data-action="import-apply">${inv.entries.length ? 'Replace hours on this invoice' : 'Use these hours'}</button></div>` : ''}
     </div>`;
+}
+
+// Moco entry IDs that are already on some other invoice (guards against billing hours twice).
+function invoicedIds(except) {
+  return new Set(state.invoices.filter((i) => i !== except).flatMap((i) => i.entries.map((e) => e.id).filter(Boolean)));
 }
 
 function viewPreview(inv) {
@@ -392,16 +411,21 @@ app.addEventListener('change', async (e) => {
     if ('num' in el.dataset) { v = parseNumber(v); if (!Number.isFinite(v)) v = 0; }
     setPath(el.dataset.bind, v);
     save(); render();
-  } else if ('importText' in el.dataset) {
-    importUi.text = el.value;
   } else if (el.dataset.map) {
     const mapping = {};
     app.querySelectorAll('[data-map]').forEach((s) => { if (s.value !== '') mapping[s.dataset.map] = Number(s.value); });
-    importUi.result = parseMoco(importUi.text, mapping);
+    importUi.result = parseMocoRows(importUi.rows, mapping);
     render();
   } else if (el.dataset.actionChange === 'import-file' && el.files[0]) {
-    importUi.text = await readText(el.files[0]);
-    importUi.result = parseMoco(importUi.text);
+    try {
+      const buf = await el.files[0].arrayBuffer();
+      const head = new Uint8Array(buf.slice(0, 4));
+      if (head[0] === 0xd0 && head[1] === 0xcf) throw new Error('Old .xls files are not supported. Export as .xlsx or CSV.');
+      importUi.rows = head[0] === 0x50 && head[1] === 0x4b ? await xlsxToRows(buf) : parseDelimited(decodeText(buf));
+      importUi.result = parseMocoRows(importUi.rows);
+    } catch (err) {
+      importUi.result = { headers: [], mapping: {}, entries: [], skipped: [], error: `Could not read that file. ${err.message}` };
+    }
     render();
   } else if (el.dataset.actionChange === 'import-backup' && el.files[0]) {
     try {
@@ -413,8 +437,7 @@ app.addEventListener('change', async (e) => {
 });
 
 // Moco/Excel CSV exports are sometimes Windows-1252 rather than UTF-8; detect broken umlauts and retry.
-async function readText(file) {
-  const buf = await file.arrayBuffer();
+function decodeText(buf) {
   const utf8 = new TextDecoder('utf-8').decode(buf);
   return utf8.includes('�') ? new TextDecoder('windows-1252').decode(buf) : utf8;
 }
@@ -425,24 +448,31 @@ const actions = {
     const inv = {
       id: uid(), status: 'draft', number: '', clientId: client?.id || '', date: today(),
       periodFrom: '', periodTo: '', rate: Number(client?.rate) || Number(state.settings.defaultRate) || 0,
-      grouping: 'task', items: [], entries: [], includeTimesheet: true, notes: '',
+      grouping: 'projectTask', items: [], entries: [], includeTimesheet: true, notes: '',
     };
     state.invoices.push(inv);
-    importUi = { text: '', result: null };
+    importUi = { rows: null, result: null };
     save(); go(`invoice/${inv.id}`);
   },
   'import-parse'() {
-    importUi.text = app.querySelector('[data-import-text]').value;
-    importUi.result = parseMoco(importUi.text);
+    importUi.rows = parseDelimited(app.querySelector('[data-import-text]').value);
+    importUi.result = parseMocoRows(importUi.rows);
     render();
   },
   'import-apply'({ inv }) {
-    const onlyBillable = app.querySelector('[data-import-billable]').checked;
-    inv.entries = importUi.result.entries.filter((e) => !onlyBillable || e.billable);
+    const q = (sel) => app.querySelector(sel);
+    const from = q('[data-import-from]').value;
+    const to = q('[data-import-to]').value;
+    const dropNonBillable = q('[data-import-billable]')?.checked;
+    const taken = q('[data-import-skipdupes]')?.checked ? invoicedIds(inv) : new Set();
+    const picked = importUi.result.entries.filter((e) => (!from || !e.date || e.date >= from) && (!to || !e.date || e.date <= to)
+      && (!dropNonBillable || e.billable) && !taken.has(e.id));
+    if (!picked.length) { alert('No entries match those filters.'); return; }
+    inv.entries = picked;
     const dates = inv.entries.map((e) => e.date).filter(Boolean).sort();
     if (dates.length) { inv.periodFrom = dates[0]; inv.periodTo = dates.at(-1); }
     rebuildItems(inv);
-    importUi = { text: '', result: null };
+    importUi = { rows: null, result: null };
     save(); render();
   },
   'add-item'({ inv }) { inv.items.push({ desc: '', qty: 1, unit: 'h', price: Number(inv.rate) || 0 }); save(); render(); },
@@ -504,7 +534,7 @@ app.addEventListener('click', (e) => {
   if (el && actions[el.dataset.action]) actions[el.dataset.action](current(), el);
 });
 
-window.addEventListener('hashchange', () => { importUi = { text: '', result: null }; render(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { importUi = { rows: null, result: null }; render(); window.scrollTo(0, 0); });
 render();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
